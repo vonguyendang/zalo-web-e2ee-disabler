@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         Zalo Web - Tắt Mã Hóa Đầu Cuối (E2EE) Nhanh
 // @namespace    http://tampermonkey.net
-// @version      1.1
+// @version      1.2
 // @description  Thêm nút tắt E2EE nhanh cho cuộc trò chuyện đang mở trên Zalo Web mà không làm mất tin nhắn cũ
 // @author       @vonguyendang
 // @match        https://*.zalo.me/*
 // @grant        unsafeWindow
 // @run-at       document-start
+// @updateURL    https://raw.githubusercontent.com/vonguyendang/zalo-web-e2ee-disabler/main/zalo-e2ee-disabler.user.js
+// @downloadURL  https://raw.githubusercontent.com/vonguyendang/zalo-web-e2ee-disabler/main/zalo-e2ee-disabler.user.js
 // ==/UserScript==
 
 /* ==============================================================================
@@ -32,10 +34,12 @@
     let e2eeManager = null;
     let currentTargetUid = null;
     let isHooked = false;
+    let isCallPatched = false;
+    let isProcessing = false;
 
     // 1. Tạo giao diện nút bấm nổi siêu gọn ở góc dưới bên trái
     function createUI() {
-        if (document.getElementById('zalo-e2ee-off-btn')) return;
+        if (!document.body || document.getElementById('zalo-e2ee-off-btn')) return;
 
         const btn = document.createElement('button');
         btn.id = 'zalo-e2ee-off-btn';
@@ -63,12 +67,14 @@
         btn.onmouseleave = () => btn.style.opacity = '0.85';
 
         btn.onclick = async () => {
+            if (isProcessing) return;
+
             if (!e2eeManager || !currentTargetUid) {
                 alert('Chưa nhận diện được cuộc trò chuyện nào!\nHãy bấm chuột mở cuộc trò chuyện đang bật E2EE rồi bấm lại nút này.');
                 return;
             }
 
-            const isEncrypted = e2eeManager.isOnE2ee(currentTargetUid);
+            const isEncrypted = typeof e2eeManager.isOnE2ee === 'function' ? e2eeManager.isOnE2ee(currentTargetUid) : true;
             if (!isEncrypted) {
                 alert(`Cuộc trò chuyện này (ID: ${currentTargetUid}) hiện KHÔNG bật mã hóa đầu cuối!`);
                 return;
@@ -77,6 +83,8 @@
             const confirmOff = confirm(`Bạn có chắc muốn TẮT mã hóa đầu cuối cho ID: ${currentTargetUid}?\n(Toàn bộ tin nhắn cũ vẫn được giữ nguyên)`);
             if (!confirmOff) return;
 
+            isProcessing = true;
+            btn.disabled = true;
             try {
                 btn.innerText = '⏳ Đang tắt...';
                 await e2eeManager.disableE2ee(currentTargetUid, 1);
@@ -90,6 +98,12 @@
                 alert('Có lỗi xảy ra khi gửi lệnh tắt! Xem chi tiết trong Console (F12).');
                 btn.innerText = '❌ Lỗi tắt E2EE';
                 btn.style.backgroundColor = '#dc3545';
+                setTimeout(() => {
+                    updateButtonStatus(currentTargetUid);
+                }, 3000);
+            } finally {
+                isProcessing = false;
+                btn.disabled = false;
             }
         };
 
@@ -117,38 +131,42 @@
             return;
         }
 
-        if (win.webpackJsonp && Array.isArray(win.webpackJsonp)) {
+        if (!isCallPatched && win.webpackJsonp && Array.isArray(win.webpackJsonp)) {
+            isCallPatched = true;
             try {
                 const origCall = Function.prototype.call;
                 Function.prototype.call = function(...args) {
                     const res = origCall.apply(this, args);
-                    if (args[0] && typeof args[0] === 'object' && typeof args[0].getEnableE2ee === 'function' && typeof args[0].disableE2ee === 'function') {
-                        if (!isHooked) {
-                            isHooked = true;
-                            Function.prototype.call = origCall; // Khôi phục nguyên trạng ngay để giữ hiệu năng
+                    if (!isHooked && args[0] && typeof args[0] === 'object' && typeof args[0].getEnableE2ee === 'function' && typeof args[0].disableE2ee === 'function') {
+                        isHooked = true;
+                        Function.prototype.call = origCall; // Khôi phục nguyên trạng ngay để giữ hiệu năng
+                        clearInterval(hookInterval);
 
-                            const targetObj = args[0];
-                            const origGetEnable = targetObj.getEnableE2ee;
+                        const targetObj = args[0];
+                        const origGetEnable = targetObj.getEnableE2ee;
 
-                            targetObj.getEnableE2ee = function(uid) {
-                                e2eeManager = this;
-                                if (uid && typeof uid === 'string') {
-                                    currentTargetUid = uid;
-                                    updateButtonStatus(uid);
-                                }
-                                return origGetEnable.apply(this, arguments);
-                            };
-                            console.log('[Zalo E2EE Tool] Đã kết nối thành công với E2EE Manager!');
-                        }
+                        targetObj.getEnableE2ee = function(uid) {
+                            e2eeManager = this;
+                            if (uid && typeof uid === 'string') {
+                                currentTargetUid = uid;
+                                updateButtonStatus(uid);
+                            }
+                            return origGetEnable.apply(this, arguments);
+                        };
+                        console.log('[Zalo E2EE Tool] Đã kết nối thành công với E2EE Manager!');
                     }
                     return res;
                 };
-            } catch (e) {}
+            } catch (e) {
+                isCallPatched = false;
+            }
         }
     }, 500);
 
     // Khởi tạo nút bấm khi trang tải xong
-    window.addEventListener('DOMContentLoaded', () => {
+    if (document.readyState === 'loading') {
+        window.addEventListener('DOMContentLoaded', () => setTimeout(createUI, 2000));
+    } else {
         setTimeout(createUI, 2000);
-    });
+    }
 })();
